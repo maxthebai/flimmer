@@ -1,8 +1,9 @@
-import { db, cacheGet, cacheSet } from './db.js';
+import { db, cacheGet, cacheGetStale, cacheSet } from './db.js';
 import { b64url, norm, pMap } from './http.js';
 import { getSettings } from './settings.js';
 import { MvwEntry, MvwOptions, mvwSearch, getEntry, topicEntries } from './sources/mvw.js';
-import { tmdbBestMatch, tmdbDetails, tmdbEnabled, TmdbDetails } from './sources/tmdb.js';
+import { tmdbBestMatch, tmdbDetails, tmdbEnabled, TmdbDetails, tmdbPopularInMediatheken, TmdbMatch } from './sources/tmdb.js';
+import { similarity } from './http.js';
 import { pageThumbnail } from './sources/thumbs.js';
 
 export type TitleKind = 'movie' | 'series' | 'library';
@@ -24,6 +25,8 @@ export interface Title {
   episodes?: number;
   tmdbId?: number;
   tmdbType?: 'movie' | 'tv';
+  popularity?: number;
+  voteCount?: number;
   inLibrary?: boolean;
   libraryType?: string;
 }
@@ -126,6 +129,8 @@ interface Enrichment {
   tmdbId?: number;
   tmdbType?: 'movie' | 'tv';
   tmdbTitle?: string;
+  popularity?: number;
+  voteCount?: number;
 }
 
 const inflight = new Map<string, Promise<Enrichment>>();
@@ -148,6 +153,8 @@ async function computeEnrichment(t: Title): Promise<Enrichment> {
           tmdbId: m.id,
           tmdbType: m.type,
           tmdbTitle: m.title,
+          popularity: m.popularity,
+          voteCount: m.voteCount,
         });
       }
     }
@@ -170,7 +177,7 @@ async function computeEnrichment(t: Title): Promise<Enrichment> {
 
 export async function enrich(t: Title): Promise<Title> {
   if (t.source !== 'mediathek') return t;
-  const ck = 'enrich:' + t.key + (tmdbEnabled() ? ':t' : '');
+  const ck = 'enrich2:' + t.key + (tmdbEnabled() ? ':t' : '');
   let e = cacheGet<Enrichment>(ck);
   if (!e) {
     let p = inflight.get(ck);
@@ -190,6 +197,8 @@ export async function enrich(t: Title): Promise<Title> {
     year: t.year ?? e.year,
     tmdbId: e.tmdbId,
     tmdbType: e.tmdbType,
+    popularity: e.popularity,
+    voteCount: e.voteCount,
   };
 }
 
@@ -242,6 +251,7 @@ export function markLibrary(titles: Title[]) {
 
 interface RowSpec {
   id: string;
+  popular?: 'movie' | 'tv';
   title: string;
   queries: MvwOptions[];
   mode?: 'movies' | 'series' | 'mixed';
@@ -251,6 +261,8 @@ interface RowSpec {
 const q = (fields: MvwOptions['queries'][0]['fields'], query: string) => ({ fields, query });
 
 export const ROWS: RowSpec[] = [
+  { id: 'beliebt-filme', title: 'Beliebte Filme', popular: 'movie', queries: [] },
+  { id: 'beliebt-serien', title: 'Beliebte Serien', popular: 'tv', queries: [] },
   {
     id: 'spielfilme',
     title: 'Neue Spielfilme',
@@ -329,6 +341,10 @@ async function buildRow(spec: RowSpec, offsetFactor = 0): Promise<Title[]> {
 export async function getRow(id: string, page = 0): Promise<{ id: string; title: string; items: Title[] }> {
   const spec = ROWS.find((r) => r.id === id);
   if (!spec) throw new Error('Unbekannte Reihe');
+  if (spec.popular) {
+    const all = await getPopular(spec.popular);
+    return { id, title: spec.title, items: all.slice(page * 24, page * 24 + 24) };
+  }
   const ck = `row2:${id}:${page}:${tmdbEnabled() ? 't' : ''}`;
   const hit = cacheGet<Title[]>(ck);
   if (hit) return { id, title: spec.title, items: markLibrary(hit) };
@@ -340,7 +356,8 @@ export async function getRow(id: string, page = 0): Promise<{ id: string; title:
 
 /** Pre-warm all rows so the UI is instant. */
 export async function warmRows() {
-  for (const r of ROWS) {
+  // regular rows first – the popularity ranking builds on them
+  for (const r of [...ROWS.filter((x) => !x.popular), ...ROWS.filter((x) => x.popular)]) {
     try {
       await getRow(r.id);
     } catch (err) {
@@ -349,7 +366,124 @@ export async function warmRows() {
   }
 }
 
-export async function browse(kind: 'movies' | 'series', page: number) {
+// ---------- popularity ----------
+
+const POP_STRIP_RE = /^(james bond 007|tatort|polizeiruf 110|der fernsehfilm der woche|filmmittwoch im ersten|fernsehfilm)\s*[-–:]\s*/i;
+
+/** Find a TMDB title in the Mediatheken (via MediathekViewWeb). */
+export async function findInMediathek(m: TmdbMatch): Promise<Title | undefined> {
+  const ck = `popmatch:${m.type}:${m.id}`;
+  const hit = cacheGet<Title | null>(ck);
+  if (hit !== undefined) return hit ?? undefined;
+  let found: Title | undefined;
+  try {
+    const names = [m.title, m.originalTitle].filter((x): x is string => Boolean(x));
+    if (m.type === 'movie') {
+      const { entries } = await mvwSearch({ queries: [q(['title'], m.title)], durationMin: 3600, size: 40, ttlMs: 6 * 3600_000 });
+      const cand = entries
+        .filter((e) => variantAllowed(e) && e.season === undefined)
+        .filter((e) => !e.year || !m.year || Math.abs(e.year - m.year) <= 1)
+        .filter((e) => {
+          const t = e.title.replace(POP_STRIP_RE, '');
+          return names.some((n) => similarity(t, n) >= 0.86 || (norm(n).length >= 6 && norm(t) === norm(n)));
+        })
+        .sort((a, b) => b.timestamp - a.timestamp)[0];
+      if (cand)
+        found = {
+          key: keyFor.movie(cand.id),
+          kind: 'movie',
+          source: 'mediathek',
+          title: cand.title,
+          year: cand.year ?? m.year,
+          channel: cand.channel,
+          topic: cand.topic,
+          duration: cand.duration,
+          timestamp: cand.timestamp,
+          overview: cand.description,
+        };
+    } else {
+      const { entries } = await mvwSearch({ queries: [q(['topic'], m.title)], durationMin: 600, size: 100, ttlMs: 6 * 3600_000 });
+      const counts = new Map<string, { channel: string; topic: string; n: number; ts: number }>();
+      for (const e of entries) {
+        if (!variantAllowed(e) || !names.some((n) => similarity(e.topic, n) >= 0.86)) continue;
+        const k = e.channel + '\u0001' + e.topic;
+        const c = counts.get(k) ?? { channel: e.channel, topic: e.topic, n: 0, ts: 0 };
+        c.n++;
+        c.ts = Math.max(c.ts, e.timestamp);
+        counts.set(k, c);
+      }
+      const best = [...counts.values()].filter((c) => c.n >= 2).sort((a, b) => b.n - a.n)[0];
+      if (best)
+        found = {
+          key: keyFor.series(best.channel, best.topic),
+          kind: 'series',
+          source: 'mediathek',
+          title: best.topic,
+          channel: best.channel,
+          topic: best.topic,
+          episodes: best.n,
+          timestamp: best.ts,
+        };
+    }
+  } catch (err) {
+    console.warn('[popular]', m.title, (err as Error).message);
+  }
+  cacheSet(ck, found ?? null, 6 * 3600_000);
+  return found;
+}
+
+const popInflight = new Map<string, Promise<Title[]>>();
+
+/**
+ * Popular titles that are currently available in the Mediatheken, sorted by TMDB popularity.
+ * Combines (a) TMDB's "available on ARD/ZDF/…" list and (b) everything Flimmer already shows.
+ */
+export async function getPopular(type: 'movie' | 'tv'): Promise<Title[]> {
+  if (!tmdbEnabled()) return [];
+  const ck = `popular:${type}`;
+  const hit = cacheGet<Title[]>(ck);
+  if (hit) return markLibrary(hit);
+  let p = popInflight.get(ck);
+  if (!p) {
+    p = (async () => {
+      const pool: Title[] = [];
+      // (a) TMDB / JustWatch: popular titles on Mediathek providers
+      const discovered = await tmdbPopularInMediatheken(type, type === 'movie' ? 4 : 3).catch((err) => {
+        console.warn('[popular] discover', err.message);
+        return [] as TmdbMatch[];
+      });
+      const matched = await pMap(discovered, async (m) => {
+        const t = await findInMediathek(m);
+        if (!t) return undefined;
+        const e = await enrich(t);
+        // trust the TMDB entry we started from
+        return { ...e, tmdbId: m.id, tmdbType: m.type, poster: e.poster ?? m.poster, backdrop: e.backdrop ?? m.backdrop, rating: m.rating, popularity: m.popularity, voteCount: m.voteCount, year: e.year ?? m.year } as Title;
+      }, 4);
+      pool.push(...matched.filter((x): x is Title => Boolean(x)));
+      // (b) titles from the regular rows that have TMDB data
+      for (const r of ROWS.filter((x) => !x.popular)) {
+        const cached = cacheGetStale<Title[]>(`row2:${r.id}:0:t`);
+        if (cached) pool.push(...cached.value);
+      }
+      const wantKind = type === 'movie' ? 'movie' : 'series';
+      const ranked = dedupe(
+        pool
+          .filter((t) => t.kind === wantKind && t.tmdbId && t.popularity !== undefined && (t.voteCount ?? 0) >= 5)
+          .sort((a, b) => (b.popularity ?? 0) - (a.popularity ?? 0)),
+      );
+      cacheSet(ck, ranked, 60 * 60_000);
+      return ranked;
+    })().finally(() => popInflight.delete(ck));
+    popInflight.set(ck, p);
+  }
+  return markLibrary(await p);
+}
+
+export async function browse(kind: 'movies' | 'series', page: number, sort: 'popular' | 'new' = 'new') {
+  if (sort === 'popular') {
+    const all = await getPopular(kind === 'movies' ? 'movie' : 'tv');
+    return { items: all.slice(page * 48, page * 48 + 48), hasMore: (page + 1) * 48 < all.length };
+  }
   const size = 48;
   const spec: MvwOptions =
     kind === 'movies'

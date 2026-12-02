@@ -108,8 +108,8 @@ app.get('/api/discover', async () => {
 
 app.get<{ Params: { id: string }; Querystring: { page?: string } }>('/api/rows/:id', async (req) => getRow(req.params.id, Number(req.query.page ?? 0)));
 
-app.get<{ Params: { kind: 'movies' | 'series' }; Querystring: { page?: string } }>('/api/browse/:kind', async (req) =>
-  browse(req.params.kind === 'series' ? 'series' : 'movies', Number(req.query.page ?? 0)),
+app.get<{ Params: { kind: 'movies' | 'series' }; Querystring: { page?: string; sort?: string } }>('/api/browse/:kind', async (req) =>
+  browse(req.params.kind === 'series' ? 'series' : 'movies', Number(req.query.page ?? 0), req.query.sort === 'popular' ? 'popular' : 'new'),
 );
 
 app.get<{ Querystring: { q: string } }>('/api/search', async (req) => {

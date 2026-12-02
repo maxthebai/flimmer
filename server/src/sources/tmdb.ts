@@ -17,6 +17,8 @@ export interface TmdbMatch {
   poster?: string; // full URL
   backdrop?: string; // full URL
   rating?: number;
+  popularity?: number;
+  voteCount?: number;
   score?: number; // match confidence 0..1
 }
 
@@ -66,6 +68,8 @@ function toMatch(r: any, type: TmdbType): TmdbMatch {
     poster: img(r.poster_path, 'w342'),
     backdrop: img(r.backdrop_path, 'w1280'),
     rating: r.vote_average,
+    popularity: r.popularity,
+    voteCount: r.vote_count,
   };
 }
 
@@ -139,4 +143,29 @@ export async function tmdbDetails(type: TmdbType, id: number): Promise<TmdbDetai
 export async function tmdbTest() {
   await tmdb('/configuration', {}, 60_000);
   return true;
+}
+
+/** TMDB/JustWatch provider ids of the German public broadcasters' Mediatheken. */
+export async function mediathekProviderIds(type: TmdbType): Promise<number[]> {
+  const r = await tmdb<{ results: { provider_id: number; provider_name: string }[] }>(`/watch/providers/${type}`, { watch_region: 'DE' }, 7 * 86400_000);
+  return r.results
+    .filter((p) => /\b(ard|zdf|arte|3sat|kika|das erste|phoenix|funk|br|swr|wdr|ndr|mdr|hr|rbb|sr|mediathek)\b/i.test(p.provider_name))
+    .map((p) => p.provider_id);
+}
+
+/** Most popular titles that TMDB/JustWatch lists as available in a Mediathek (Germany). */
+export async function tmdbPopularInMediatheken(type: TmdbType, pages = 3): Promise<TmdbMatch[]> {
+  const ids = await mediathekProviderIds(type);
+  if (!ids.length) return [];
+  const out: TmdbMatch[] = [];
+  for (let page = 1; page <= pages; page++) {
+    const r = await tmdb<{ results: any[]; total_pages: number }>(
+      `/discover/${type}`,
+      { watch_region: 'DE', with_watch_providers: ids.join('|'), sort_by: 'popularity.desc', 'vote_count.gte': 10, page },
+      6 * 3600_000,
+    );
+    out.push(...r.results.map((x) => toMatch(x, type)));
+    if (page >= r.total_pages) break;
+  }
+  return out;
 }
