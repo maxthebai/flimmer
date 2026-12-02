@@ -2,7 +2,6 @@
 
 Eine selbst gehostete Streaming-App im Stil von Jellyseerr. Sie bringt die Mediatheken von ARD, ZDF, arte & Co., deine Jellyfin-Bibliothek und deine Rips von der Automatic Ripping Machine (ARM) zusammen. Jellyfin läuft dabei nur im Hintergrund, angeschaut wird alles direkt in Flimmer.
 
-![Flimmer](docs/discover.png)
 
 ## Was Flimmer kann
 
