@@ -1,0 +1,48 @@
+services:
+  flimmer:
+    image: ghcr.io/maxthebai/flimmer:latest
+    build:
+      context: .
+      args:
+        FLIMMER_VERSION: ${FLIMMER_VERSION:-dev}
+    container_name: flimmer
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      APP_PASSWORD: ${APP_PASSWORD:-}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      JELLYFIN_URL: http://jellyfin:8096
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      JELLYFIN_MEDIA_PATH: /media
+      ARM_URL: ${ARM_URL:-}
+      ARM_COMPLETED_DIR: /arm
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - ./data:/data
+      - ${MEDIA_PATH:-./media}:/media
+      - ${ARM_COMPLETED_PATH:-./arm-completed}:/arm
+      # Zweiter Speicherort (USB-Festplatte) – in Einstellungen → Speicherorte als /media-usb eintragen
+      # - /mnt/usb/flimmer:/media-usb
+    depends_on:
+      - jellyfin
+
+  # Jellyfin läuft nur im Hintergrund – geschaut wird in Flimmer.
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: flimmer-jellyfin
+    restart: unless-stopped
+    # Port nur für die Ersteinrichtung nötig, danach kann er entfernt werden
+    ports:
+      - "8096:8096"
+    environment:
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - ./jellyfin/config:/config
+      - ./jellyfin/cache:/cache
+      - ${MEDIA_PATH:-./media}:/media
+      # gleicher Pfad wie bei flimmer!
+      # - /mnt/usb/flimmer:/media-usb
+    # Hardware-Transcoding (nur x86 mit Intel-iGPU): Zeile einkommentieren
+    # devices:
+    #   - /dev/dri:/dev/dri

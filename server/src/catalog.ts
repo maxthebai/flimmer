@@ -1,0 +1,480 @@
+import { db, cacheGet, cacheSet } from './db.js';
+import { b64url, norm, pMap } from './http.js';
+import { getSettings } from './settings.js';
+import { MvwEntry, MvwOptions, mvwSearch, getEntry, topicEntries } from './sources/mvw.js';
+import { tmdbBestMatch, tmdbDetails, tmdbEnabled, TmdbDetails } from './sources/tmdb.js';
+import { pageThumbnail } from './sources/thumbs.js';
+
+export type TitleKind = 'movie' | 'series' | 'library';
+
+export interface Title {
+  key: string;
+  kind: TitleKind;
+  source: 'mediathek' | 'library';
+  title: string;
+  year?: number;
+  channel?: string;
+  topic?: string;
+  poster?: string;
+  backdrop?: string;
+  overview?: string;
+  rating?: number;
+  duration?: number;
+  timestamp?: number;
+  episodes?: number;
+  tmdbId?: number;
+  tmdbType?: 'movie' | 'tv';
+  inLibrary?: boolean;
+  libraryType?: string;
+}
+
+export const keyFor = {
+  movie: (mvwId: string) => b64url.enc('m:' + mvwId),
+  series: (channel: string, topic: string) => b64url.enc('s:' + channel + '\u0001' + topic),
+  library: (jfId: string) => b64url.enc('j:' + jfId),
+};
+
+export function parseKey(key: string): { type: 'm' | 's' | 'j'; id: string; channel?: string; topic?: string } {
+  const raw = b64url.dec(key);
+  const type = raw[0] as 'm' | 's' | 'j';
+  const rest = raw.slice(2);
+  if (type === 's') {
+    const [channel, topic] = rest.split('\u0001');
+    return { type, id: rest, channel, topic };
+  }
+  if (!['m', 'j'].includes(type)) throw new Error('Ungültiger Schlüssel');
+  return { type, id: rest };
+}
+
+const NON_MOVIE_RE =
+  /(magazin|nachrichten|tagesschau|tagesthemen|heute[- ]journal|\bheute\b|sportschau|sportstudio|\blive\b|talk|volle kanne|mittagsmagazin|morgenmagazin|wetter|börse|hart aber fair|lanz|illner|maischberger|quiz|gottesdienst|trailer|vorschau|teaser|making-of|interview|kurzfassung|hörspiel)/i;
+
+function variantAllowed(e: MvwEntry) {
+  if (e.variant === 'normal') return true;
+  return false;
+}
+
+/** Group a list of entries into movie and series titles (deduplicating variants). */
+export function groupEntries(entries: MvwEntry[], opts: { moviesOnly?: boolean; seriesOnly?: boolean } = {}): Title[] {
+  const out: Title[] = [];
+  const seenMovie = new Set<string>();
+  const series = new Map<string, Title>();
+  // Short programmes sharing a topic (kids' shows, doc series without S/E) are grouped as series too
+  const topicCount = new Map<string, number>();
+  for (const e of entries) {
+    if (!variantAllowed(e) || e.duration >= 3600) continue;
+    const tk = e.channel + '\u0001' + e.topic;
+    topicCount.set(tk, (topicCount.get(tk) ?? 0) + 1);
+  }
+  const isGenericTopic = (t: string) => /^(filme?|spielfilm|dokumentation(en)?|reportage|kino|serien?)\b/i.test(t);
+  for (const e of entries) {
+    if (!variantAllowed(e)) continue;
+    const asSeries =
+      e.season !== undefined ||
+      (e.duration < 3600 && !isGenericTopic(e.topic) && (topicCount.get(e.channel + '\u0001' + e.topic) ?? 0) >= 3);
+    if (asSeries) {
+      if (opts.moviesOnly) continue;
+      const sk = e.channel + '\u0001' + e.topic;
+      const existing = series.get(sk);
+      if (existing) {
+        existing.episodes = (existing.episodes ?? 0) + 1;
+        continue;
+      }
+      const t: Title = {
+        key: keyFor.series(e.channel, e.topic),
+        kind: 'series',
+        source: 'mediathek',
+        title: e.topic,
+        channel: e.channel,
+        topic: e.topic,
+        timestamp: e.timestamp,
+        episodes: 1,
+        overview: e.description,
+      };
+      series.set(sk, t);
+      out.push(t);
+    } else {
+      if (opts.seriesOnly) continue;
+      const mk = e.channel + ':' + norm(e.title);
+      if (seenMovie.has(mk)) continue;
+      seenMovie.add(mk);
+      out.push({
+        key: keyFor.movie(e.id),
+        kind: 'movie',
+        source: 'mediathek',
+        title: e.title,
+        year: e.year,
+        channel: e.channel,
+        topic: e.topic,
+        overview: e.description,
+        duration: e.duration,
+        timestamp: e.timestamp,
+      });
+    }
+  }
+  return out;
+}
+
+// ---------- enrichment ----------
+
+interface Enrichment {
+  poster?: string;
+  backdrop?: string;
+  overview?: string;
+  rating?: number;
+  year?: number;
+  tmdbId?: number;
+  tmdbType?: 'movie' | 'tv';
+  tmdbTitle?: string;
+}
+
+const inflight = new Map<string, Promise<Enrichment>>();
+
+async function computeEnrichment(t: Title): Promise<Enrichment> {
+  const e: Enrichment = {};
+  try {
+    if (tmdbEnabled()) {
+      const m =
+        t.kind === 'series'
+          ? await tmdbBestMatch('tv', t.title, undefined, 0.8)
+          : await tmdbBestMatch('movie', t.title, t.year);
+      if (m) {
+        Object.assign(e, {
+          poster: m.poster,
+          backdrop: m.backdrop,
+          overview: m.overview || undefined,
+          rating: m.rating,
+          year: m.year,
+          tmdbId: m.id,
+          tmdbType: m.type,
+          tmdbTitle: m.title,
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[tmdb]', (err as Error).message);
+  }
+  if (!e.backdrop && t.kind === 'movie') {
+    const entry = getEntry(parseKey(t.key).id);
+    if (entry) e.backdrop = await pageThumbnail(entry.website);
+  }
+  if (!e.backdrop && t.kind === 'series' && t.channel && t.topic) {
+    // use the newest episode page as thumbnail source
+    const row = db
+      .prepare("SELECT json FROM mvw_entries WHERE json LIKE ? ORDER BY ts DESC LIMIT 1")
+      .get(`%"topic":${JSON.stringify(t.topic)}%`) as { json: string } | undefined;
+    if (row) e.backdrop = await pageThumbnail((JSON.parse(row.json) as MvwEntry).website);
+  }
+  return e;
+}
+
+export async function enrich(t: Title): Promise<Title> {
+  if (t.source !== 'mediathek') return t;
+  const ck = 'enrich:' + t.key + (tmdbEnabled() ? ':t' : '');
+  let e = cacheGet<Enrichment>(ck);
+  if (!e) {
+    let p = inflight.get(ck);
+    if (!p) {
+      p = computeEnrichment(t).finally(() => inflight.delete(ck));
+      inflight.set(ck, p);
+    }
+    e = await p;
+    cacheSet(ck, e, 7 * 86400_000);
+  }
+  return {
+    ...t,
+    poster: e.poster ?? t.poster,
+    backdrop: e.backdrop ?? t.backdrop,
+    overview: e.overview ?? t.overview,
+    rating: e.rating,
+    year: t.year ?? e.year,
+    tmdbId: e.tmdbId,
+    tmdbType: e.tmdbType,
+  };
+}
+
+export async function enrichAll(titles: Title[]) {
+  const enriched = await pMap(titles, enrich, 6);
+  return markLibrary(enriched);
+}
+
+/** Mark titles that were downloaded already. */
+export function markLibrary(titles: Title[]) {
+  const done = db.prepare("SELECT title_key, mvw_id FROM downloads WHERE status = 'done'").all() as {
+    title_key: string;
+    mvw_id: string;
+  }[];
+  const keys = new Set(done.map((d) => d.title_key));
+  return titles.map((t) => ({ ...t, inLibrary: t.inLibrary || keys.has(t.key) }));
+}
+
+// ---------- rows ----------
+
+interface RowSpec {
+  id: string;
+  title: string;
+  queries: MvwOptions[];
+  mode?: 'movies' | 'series' | 'mixed';
+  limit?: number;
+}
+
+const q = (fields: MvwOptions['queries'][0]['fields'], query: string) => ({ fields, query });
+
+export const ROWS: RowSpec[] = [
+  {
+    id: 'spielfilme',
+    title: 'Neue Spielfilme',
+    mode: 'movies',
+    queries: [
+      { queries: [q(['description'], 'spielfilm')], durationMin: 4200, size: 60 },
+      { queries: [q(['topic'], 'spielfilm-highlights')], durationMin: 4200, size: 30 },
+      { queries: [q(['topic'], 'filme'), q(['channel'], 'zdf')], durationMin: 4200, size: 30 },
+    ],
+  },
+  {
+    id: 'serien',
+    title: 'Serien',
+    mode: 'series',
+    queries: [{ queries: [q(['title'], 'S01')], durationMin: 1200, durationMax: 4500, size: 150 }],
+  },
+  {
+    id: 'krimis',
+    title: 'Krimis',
+    mode: 'mixed',
+    queries: [{ queries: [q(['description'], 'krimi')], durationMin: 4800, size: 80 }],
+  },
+  {
+    id: 'arte-kino',
+    title: 'arte Kino',
+    mode: 'movies',
+    queries: [{ queries: [q(['channel'], 'arte.de'), q(['topic'], 'kino')], durationMin: 4200, size: 60 }],
+  },
+  {
+    id: 'dokus',
+    title: 'Dokumentationen',
+    mode: 'mixed',
+    queries: [
+      { queries: [q(['description'], 'dokumentation')], durationMin: 2400, size: 80 },
+      { queries: [q(['topic'], 'terra x')], durationMin: 2400, size: 30 },
+    ],
+  },
+  {
+    id: 'tatort',
+    title: 'Tatort & Polizeiruf',
+    mode: 'movies',
+    queries: [
+      { queries: [q(['topic'], 'tatort')], durationMin: 4800, size: 40 },
+      { queries: [q(['topic'], 'polizeiruf 110')], durationMin: 4800, size: 20 },
+    ],
+  },
+  {
+    id: 'kinder',
+    title: 'Kinder & Familie',
+    mode: 'mixed',
+    queries: [{ queries: [q(['channel'], 'kika')], durationMin: 600, size: 120 }],
+  },
+];
+
+async function buildRow(spec: RowSpec, offsetFactor = 0): Promise<Title[]> {
+  const results = await Promise.all(
+    spec.queries.map((o) =>
+      mvwSearch({ ...o, offset: (o.size ?? 50) * offsetFactor }).catch((err) => {
+        console.warn('[mvw]', spec.id, err.message);
+        return { total: 0, entries: [] as MvwEntry[] };
+      }),
+    ),
+  );
+  const entries = results
+    .flatMap((r) => r.entries)
+    .filter((e) => !NON_MOVIE_RE.test(e.topic + ' ' + e.rawTitle))
+    .sort((a, b) => b.timestamp - a.timestamp);
+  const grouped = groupEntries(entries, {
+    moviesOnly: spec.mode === 'movies',
+    seriesOnly: spec.mode === 'series',
+  });
+  const filtered = grouped.filter((t) => (spec.mode === 'series' ? (t.episodes ?? 0) >= 1 : true));
+  return filtered.slice(0, spec.limit ?? 24);
+}
+
+export async function getRow(id: string, page = 0): Promise<{ id: string; title: string; items: Title[] }> {
+  const spec = ROWS.find((r) => r.id === id);
+  if (!spec) throw new Error('Unbekannte Reihe');
+  const ck = `row:${id}:${page}:${tmdbEnabled() ? 't' : ''}`;
+  const hit = cacheGet<Title[]>(ck);
+  if (hit) return { id, title: spec.title, items: markLibrary(hit) };
+  const base = await buildRow(spec, page);
+  const items = await enrichAll(base);
+  cacheSet(ck, items, 20 * 60_000);
+  return { id, title: spec.title, items };
+}
+
+/** Pre-warm all rows so the UI is instant. */
+export async function warmRows() {
+  for (const r of ROWS) {
+    try {
+      await getRow(r.id);
+    } catch (err) {
+      console.warn('[warm]', r.id, (err as Error).message);
+    }
+  }
+}
+
+export async function browse(kind: 'movies' | 'series', page: number) {
+  const size = 48;
+  const spec: MvwOptions =
+    kind === 'movies'
+      ? { queries: [q(['description'], 'spielfilm')], durationMin: 4200, size: 100, offset: page * 100 }
+      : { queries: [q(['title'], 'S01')], durationMin: 1200, durationMax: 4500, size: 200, offset: page * 200 };
+  const { entries, total } = await mvwSearch(spec);
+  const grouped = groupEntries(
+    entries.filter((e) => !NON_MOVIE_RE.test(e.topic + ' ' + e.rawTitle)),
+    kind === 'movies' ? { moviesOnly: true } : { seriesOnly: true },
+  ).slice(0, size);
+  const items = await enrichAll(grouped);
+  return { items, hasMore: (page + 1) * (spec.size ?? 100) < total };
+}
+
+export async function searchMediathek(query: string) {
+  const { entries } = await mvwSearch({
+    queries: [q(['title', 'topic'], query)],
+    size: 120,
+    durationMin: 300,
+    ttlMs: 10 * 60_000,
+  });
+  const grouped = groupEntries(entries.filter((e) => !/trailer|vorschau|teaser/i.test(e.rawTitle))).slice(0, 36);
+  return enrichAll(grouped);
+}
+
+// ---------- details ----------
+
+export interface EpisodeInfo {
+  id: string;
+  title: string;
+  season: number;
+  episode?: number;
+  duration: number;
+  timestamp: number;
+  description: string;
+  inLibrary: boolean;
+  progress?: { position: number; duration: number };
+}
+
+export function progressFor(key: string) {
+  const r = db.prepare('SELECT position, duration FROM progress WHERE key = ?').get(key) as
+    | { position: number; duration: number }
+    | undefined;
+  return r ?? undefined;
+}
+
+export async function movieDetail(mvwId: string) {
+  const entry = getEntry(mvwId);
+  if (!entry) return undefined;
+  const key = keyFor.movie(mvwId);
+  const base = await enrich({
+    key,
+    kind: 'movie',
+    source: 'mediathek',
+    title: entry.title,
+    year: entry.year,
+    channel: entry.channel,
+    topic: entry.topic,
+    overview: entry.description,
+    duration: entry.duration,
+    timestamp: entry.timestamp,
+  });
+  // variants (Originalton, Audiodeskription, ...)
+  let variants: { id: string; variant: string; label: string }[] = [];
+  try {
+    const { entries } = await mvwSearch({ queries: [q(['title'], entry.title)], size: 30 });
+    variants = entries
+      .filter((e) => e.channel === entry.channel && norm(e.title) === norm(entry.title))
+      .map((e) => ({ id: e.id, variant: e.variant, label: VARIANT_LABEL[e.variant] }));
+  } catch {
+    /* ignore */
+  }
+  if (!variants.some((v) => v.id === entry.id))
+    variants.unshift({ id: entry.id, variant: entry.variant, label: VARIANT_LABEL[entry.variant] });
+  let tmdb: TmdbDetails | undefined;
+  if (base.tmdbId && base.tmdbType) tmdb = await tmdbDetails(base.tmdbType, base.tmdbId).catch(() => undefined);
+  const dl = db
+    .prepare("SELECT id, status, bytes, total FROM downloads WHERE mvw_id = ? ORDER BY id DESC LIMIT 1")
+    .get(mvwId) as any;
+  return {
+    ...markLibrary([base])[0],
+    entry: {
+      id: entry.id,
+      website: entry.website,
+      hasSubtitle: Boolean(entry.subtitle),
+      description: entry.description,
+      timestamp: entry.timestamp,
+      duration: entry.duration,
+      sizes: entry.size,
+    },
+    variants,
+    tmdb,
+    download: dl ?? null,
+    progress: progressFor(key),
+  };
+}
+
+export const VARIANT_LABEL: Record<string, string> = {
+  normal: 'Standard',
+  ad: 'Audiodeskription',
+  ov: 'Originalton',
+  ut: 'Untertitel',
+  dgs: 'Gebärdensprache',
+};
+
+export async function seriesDetail(channel: string, topic: string) {
+  const key = keyFor.series(channel, topic);
+  const entries = await topicEntries(channel, topic);
+  const base = await enrich({
+    key,
+    kind: 'series',
+    source: 'mediathek',
+    title: topic,
+    channel,
+    topic,
+    overview: entries[0]?.description,
+    episodes: entries.length,
+  });
+  const done = new Set(
+    (db.prepare("SELECT mvw_id FROM downloads WHERE status = 'done'").all() as { mvw_id: string }[]).map((r) => r.mvw_id),
+  );
+  const seen = new Set<string>();
+  const episodes: EpisodeInfo[] = [];
+  for (const e of entries.sort((a, b) => a.timestamp - b.timestamp)) {
+    if (!variantAllowed(e) || /\b(trailer|vorschau|teaser)\b/i.test(e.rawTitle)) continue;
+    const ek = `${e.season ?? 0}:${e.episode ?? norm(e.title)}`;
+    if (seen.has(ek)) continue;
+    seen.add(ek);
+    episodes.push({
+      id: e.id,
+      title: e.title.replace(/^folge\s+\d+\s*[:\-–]\s*/i, '') || e.title,
+      season: e.season ?? 0,
+      episode: e.episode,
+      duration: e.duration,
+      timestamp: e.timestamp,
+      description: e.description,
+      inLibrary: done.has(e.id),
+      progress: progressFor(keyFor.movie(e.id)),
+    });
+  }
+  episodes.sort((a, b) => a.season - b.season || (a.episode ?? 9999) - (b.episode ?? 9999) || a.timestamp - b.timestamp);
+  const seasons = [...new Set(episodes.map((e) => e.season))].sort((a, b) => (a === 0 ? 1 : b === 0 ? -1 : a - b));
+  let tmdb: TmdbDetails | undefined;
+  if (base.tmdbId && base.tmdbType) tmdb = await tmdbDetails(base.tmdbType, base.tmdbId).catch(() => undefined);
+  return { ...base, episodes, seasons, tmdb, inLibrary: episodes.length > 0 && episodes.every((e) => e.inLibrary) };
+}
+
+export function continueWatching() {
+  const rows = db
+    .prepare('SELECT key, position, duration, updated, meta FROM progress WHERE position > 30 AND position < duration * 0.94 ORDER BY updated DESC LIMIT 20')
+    .all() as { key: string; position: number; duration: number; updated: number; meta: string }[];
+  return rows.map((r) => ({ ...JSON.parse(r.meta || '{}'), progress: { position: r.position, duration: r.duration } }));
+}
+
+export function settingsChangedInvalidate() {
+  db.prepare("DELETE FROM cache WHERE key LIKE 'row:%' OR key LIKE 'enrich:%'").run();
+  void getSettings();
+}
