@@ -328,7 +328,7 @@ export default function TitlePage() {
                   ))}
                 </select>
               )}
-              <a className="btn-secondary" href={d.opacUrl} target="_blank" rel="noreferrer" title="In der Stadtbücherei Langenau suchen">
+              <a className="btn-secondary tv-hide" href={d.opacUrl} target="_blank" rel="noreferrer" title="In der Stadtbücherei Langenau suchen">
                 <BookOpen className="h-4 w-4" /> Bücherei
               </a>
               {isSeries && !isLibrary && <SubscribeButton d={d} />}
@@ -378,7 +378,7 @@ export default function TitlePage() {
               </div>
             ))}
             {d.entry?.website && (
-              <a href={d.entry.website} target="_blank" rel="noreferrer" className="flex items-center justify-between px-4 py-2.5 text-indigo-300 hover:text-indigo-200">
+              <a href={d.entry.website} target="_blank" rel="noreferrer" className="tv-hide flex items-center justify-between px-4 py-2.5 text-indigo-300 hover:text-indigo-200">
                 In der Mediathek öffnen <ExternalLink className="h-4 w-4" />
               </a>
             )}

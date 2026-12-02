@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { CheckCircle2, Copy, Loader2, XCircle, Server, Film, Disc3, BookOpen, Download, Bell, Radio, HardDrive, DatabaseBackup } from 'lucide-react';
 import { formatBytes } from '../lib/api';
+import { isTV } from '../lib/tv';
 import { api } from '../lib/api';
 import type { SettingsData } from '../lib/types';
 import Spinner from '../components/Spinner';
@@ -96,6 +97,14 @@ export default function SettingsPage() {
           Speichern
         </button>
       </div>
+
+      {isTV && window.FlimmerTV && (
+        <Section icon={Server} title="Fire-TV-App" desc={`Version ${window.FlimmerTV.version()} · Tipp: Die Menü-Taste der Fernbedienung öffnet jederzeit die Server-Einstellung.`}>
+          <button type="button" className="btn-secondary w-fit" onClick={() => window.FlimmerTV?.changeServer()}>
+            Server-Adresse ändern
+          </button>
+        </Section>
+      )}
 
       <Section icon={Server} title="Jellyfin" desc="Läuft im Hintergrund: speichert Downloads und Rips, transkodiert bei Bedarf. Du schaust alles direkt in Flimmer.">
         <div className="grid gap-4 sm:grid-cols-2">

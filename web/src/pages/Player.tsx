@@ -7,6 +7,8 @@ import { ArrowLeft, AlertTriangle, HardDrive, Radio } from 'lucide-react';
 import { api } from '../lib/api';
 import type { Detail, PlayInfo } from '../lib/types';
 import Spinner from '../components/Spinner';
+import { isTV } from '../lib/tv';
+import { Pause, Play as PlayIcon, Subtitles as SubIcon } from 'lucide-react';
 
 export default function Player() {
   const [params] = useSearchParams();
@@ -22,6 +24,8 @@ export default function Player() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const lastSaved = useRef(0);
+  const [tvState, setTvState] = useState({ t: 0, d: 0, paused: false, sub: false, osd: '' });
+  const osdTimer = useRef<number>();
 
   const info = useQuery({
     queryKey: ['play', src],
@@ -133,6 +137,95 @@ export default function Player() {
     };
   }, [save, qc, titleKey]);
 
+  // ---- TV: remote control ----
+  useEffect(() => {
+    if (!isTV) return;
+    const v = videoRef.current;
+    if (!v) return;
+    const flash = (osd: string) => {
+      setUiVisible(true);
+      setTvState((st) => ({ ...st, osd }));
+      window.clearTimeout(osdTimer.current);
+      osdTimer.current = window.setTimeout(() => setTvState((st) => ({ ...st, osd: '' })), 1200);
+    };
+    const seek = (delta: number) => {
+      if (!isFinite(v.duration)) return;
+      v.currentTime = Math.max(0, Math.min(v.duration - 1, v.currentTime + delta));
+      flash(delta > 0 ? `+${delta} s` : `${delta} s`);
+    };
+    const toggle = () => {
+      if (v.paused) void v.play();
+      else v.pause();
+      flash(v.paused ? 'Pause' : 'Play');
+    };
+    const toggleSubs = () => {
+      const tracks = Array.from(v.textTracks);
+      if (!tracks.length) return flash('Keine Untertitel');
+      const on = tracks.some((t) => t.mode === 'showing');
+      tracks.forEach((t, i) => (t.mode = !on && i === 0 ? 'showing' : 'hidden'));
+      setTvState((st) => ({ ...st, sub: !on }));
+      flash(on ? 'Untertitel aus' : 'Untertitel an');
+    };
+    let repeat = 0;
+    const onKey = (e: KeyboardEvent) => {
+      switch (e.key) {
+        case 'Enter':
+        case ' ':
+        case 'MediaPlayPause':
+          e.preventDefault();
+          toggle();
+          break;
+        case 'ArrowRight':
+          e.preventDefault();
+          repeat = e.repeat ? repeat + 1 : 0;
+          seek(repeat > 6 ? 60 : 10);
+          break;
+        case 'ArrowLeft':
+          e.preventDefault();
+          repeat = e.repeat ? repeat + 1 : 0;
+          seek(repeat > 6 ? -60 : -10);
+          break;
+        case 'ArrowDown':
+          e.preventDefault();
+          toggleSubs();
+          break;
+        case 'ArrowUp':
+          e.preventDefault();
+          flash('');
+          break;
+      }
+    };
+    const onMedia = (e: Event) => {
+      const k = (e as CustomEvent<string>).detail;
+      if (k === 'playpause') toggle();
+      if (k === 'forward') seek(30);
+      if (k === 'rewind') seek(-30);
+    };
+    const onTime = () => setTvState((st) => ({ ...st, t: v.currentTime, d: isFinite(v.duration) ? v.duration : 0, paused: v.paused }));
+    const onPlay = () => {
+      window.FlimmerTV?.keepScreenOn(true);
+      onTime();
+    };
+    const onPause = () => {
+      window.FlimmerTV?.keepScreenOn(false);
+      setUiVisible(true);
+      onTime();
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('flimmer-key', onMedia);
+    v.addEventListener('timeupdate', onTime);
+    v.addEventListener('play', onPlay);
+    v.addEventListener('pause', onPause);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('flimmer-key', onMedia);
+      v.removeEventListener('timeupdate', onTime);
+      v.removeEventListener('play', onPlay);
+      v.removeEventListener('pause', onPause);
+      window.FlimmerTV?.keepScreenOn(false);
+    };
+  }, []);
+
   // auto-hide UI
   useEffect(() => {
     let t: number;
@@ -144,10 +237,12 @@ export default function Player() {
     show();
     window.addEventListener('mousemove', show);
     window.addEventListener('touchstart', show);
+    window.addEventListener('keydown', show);
     return () => {
       window.clearTimeout(t);
       window.removeEventListener('mousemove', show);
       window.removeEventListener('touchstart', show);
+      window.removeEventListener('keydown', show);
     };
   }, []);
 
@@ -164,11 +259,11 @@ export default function Player() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black">
+    <div className="fixed inset-0 z-50 bg-black" data-tv-player={isTV ? "" : undefined}>
       <video
         ref={videoRef}
         className="h-full w-full bg-black"
-        controls
+        controls={!isTV}
         playsInline
         autoPlay
         onError={onVideoError}
@@ -220,6 +315,33 @@ export default function Player() {
         </div>
       </div>
 
+      {isTV && (
+        <>
+          {tvState.osd && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-black/70 px-8 py-4 text-4xl font-bold text-white">
+              {tvState.osd}
+            </div>
+          )}
+          <div
+            className={clsx(
+              'pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-10 pb-8 pt-16 transition-opacity duration-300',
+              uiVisible || tvState.paused ? 'opacity-100' : 'opacity-0',
+            )}
+          >
+            <div className="flex items-center gap-4 text-white">
+              {tvState.paused ? <PlayIcon className="h-8 w-8 fill-white" /> : <Pause className="h-8 w-8 fill-white" />}
+              <span className="w-24 text-lg tabular-nums">{fmt(tvState.t)}</span>
+              <div className="h-2 flex-1 overflow-hidden rounded-full bg-white/25">
+                <div className="h-full rounded-full bg-indigo-500" style={{ width: tvState.d ? `${(tvState.t / tvState.d) * 100}%` : '0%' }} />
+              </div>
+              <span className="w-24 text-right text-lg tabular-nums">{fmt(tvState.d)}</span>
+              {tvState.sub && <SubIcon className="h-6 w-6" />}
+            </div>
+            <p className="mt-3 text-center text-sm text-gray-300">OK: Pause · ◀ ▶: 10 s spulen (halten = schneller) · ▼: Untertitel · Zurück: beenden</p>
+          </div>
+        </>
+      )}
+
       {(info.isLoading || localInfo.isLoading) && (
         <div className="absolute inset-0 flex items-center justify-center">
           <Spinner />
@@ -253,4 +375,12 @@ function localStorageSet(k: string, v: string) {
   } catch {
     /* ignore */
   }
+}
+
+function fmt(sec: number) {
+  if (!sec || !isFinite(sec)) return '0:00';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
 }

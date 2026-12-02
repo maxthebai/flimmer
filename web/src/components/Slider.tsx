@@ -31,7 +31,7 @@ export default function Slider({ title, link, items, loading, empty }: Props) {
         ) : (
           <h2 className="slider-title">{title}</h2>
         )}
-        <div className="hidden gap-1 sm:flex">
+        <div className="tv-hide hidden gap-1 sm:flex">
           <button className="btn-ghost p-1.5" onClick={() => scroll(-1)} aria-label="Zurück">
             <ChevronLeft className="h-5 w-5" />
           </button>
@@ -43,7 +43,7 @@ export default function Slider({ title, link, items, loading, empty }: Props) {
       {!loading && items?.length === 0 ? (
         <div className="card p-6 text-sm text-gray-400">{empty}</div>
       ) : (
-        <div ref={ref} className="scrollbar-none -mx-4 -my-3 flex snap-x gap-4 overflow-x-auto px-4 py-3 sm:-mx-2 sm:px-2">
+        <div ref={ref} className="scrollbar-none -mx-4 -my-4 flex snap-x gap-4 overflow-x-auto px-4 py-4 sm:-mx-3 sm:px-3">
           {loading || !items
             ? Array.from({ length: 8 }, (_, i) => (
                 <div key={i} className="w-36 shrink-0 sm:w-40 md:w-44">

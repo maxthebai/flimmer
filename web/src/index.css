@@ -50,3 +50,30 @@ body {
     @apply inline-flex items-center gap-1 text-xl font-bold text-gray-100 transition hover:text-white;
   }
 }
+
+/* ---------- TV mode (Fire TV app) ---------- */
+.tv * {
+  -webkit-tap-highlight-color: transparent;
+}
+.tv a:focus,
+.tv button:focus,
+.tv select:focus,
+.tv input:focus,
+.tv [tabindex]:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px #111827, 0 0 0 7px #a5b4fc, 0 10px 30px rgba(99, 102, 241, 0.45);
+  position: relative;
+  z-index: 5;
+}
+.tv .tv-card:focus {
+  transform: scale(1.08);
+}
+.tv ::-webkit-scrollbar {
+  display: none;
+}
+.tv body {
+  cursor: none;
+}
+.tv .tv-hide {
+  display: none !important;
+}

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { DownloadItem } from '../lib/types';
+import { isTV, focusFirst } from '../lib/tv';
 
 const NAV = [
   { to: '/', label: 'Entdecken', icon: Compass, end: true },
@@ -154,6 +155,10 @@ export default function Layout() {
   }, []);
   useEffect(() => {
     window.scrollTo(0, 0);
+    if (isTV) {
+      const t = setTimeout(focusFirst, 600);
+      return () => clearTimeout(t);
+    }
   }, [loc.pathname]);
 
   const logout = async () => {
@@ -202,7 +207,7 @@ export default function Layout() {
             </button>
           )}
           <SearchBox />
-          {auth.data?.required && (
+          {auth.data?.required && !isTV && (
             <button className="btn-ghost p-2" onClick={logout} title="Abmelden">
               <LogOut className="h-5 w-5" />
             </button>

@@ -174,3 +174,18 @@ Der Stack ist bewusst schlank gehalten, damit er auf dem Pi flott läuft: Node 2
 | `TMDB_API_KEY` | – | TMDB v3-Key oder v4-Token |
 | `ARM_URL` | – | ARM-Weboberfläche |
 | `OPAC_URL` | `https://opac.winbiap.de/langenau` | WebOPAC |
+
+## Fire-TV-App
+
+Unter `tv/` liegt eine Android-TV-App für Fire TV und Android TV. Bei jedem Push baut GitHub Actions daraus die APK. Du findest sie unter **Releases → „Flimmer TV (neueste Version)“** und als Artefakt im Workflow „Fire TV App“.
+
+- **Fernbedienung:** Auf dem TV läuft die Flimmer-Oberfläche im TV-Modus.
+  - Mit dem Steuerkreuz springst du zwischen Postern, Buttons und Menü, OK öffnet.
+  - **Player:** OK = Pause, ◀ ▶ = 10 Sekunden spulen (gedrückt halten = 60 Sekunden), ▼ = Untertitel an/aus, Zurück = Player schließen.
+  - Die Medientasten (Play/Pause, Vor- und Zurückspulen) funktionieren ebenfalls.
+  - Die **Menü-Taste** öffnet die Server-Adresse.
+- **Installation:**
+  - Am Fire TV unter *Einstellungen → Mein Fire TV → Entwickleroptionen* „ADB-Debugging“ einschalten. Danach installierst du mit `adb connect <TV-IP>:5555 && adb install -r flimmer-tv.apk`.
+  - Alternativ geht es mit der App *Downloader*.
+- **Erster Start:** Beim ersten Start gibst du die Adresse deines Flimmer-Servers ein, z. B. `192.168.10.222:8080`.
+- **Updates:** Neue Funktionen der Web-App sind sofort auf dem TV, ohne die APK neu zu installieren. Die APK ist mit einem festen Schlüssel signiert (`tv/flimmer-tv.jks`), deshalb lassen sich neue Versionen einfach drüberinstallieren.

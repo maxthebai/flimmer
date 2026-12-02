@@ -58,7 +58,7 @@ export default function TitleCard({ t, progress }: { t: Title & { progress?: { p
   return (
     <Link
       to={`/titel/${t.key}`}
-      className="group relative block w-full transform-gpu cursor-pointer overflow-hidden rounded-xl bg-gray-800 bg-cover shadow ring-1 ring-gray-700 transition duration-300 hover:scale-105 hover:shadow-lg hover:ring-gray-500"
+      className="tv-card group relative block w-full transform-gpu cursor-pointer overflow-hidden rounded-xl bg-gray-800 bg-cover shadow ring-1 ring-gray-700 transition duration-300 hover:scale-105 hover:shadow-lg hover:ring-gray-500 focus:scale-105"
       style={{ paddingBottom: '150%' }}
     >
       <PosterImage t={t} />
@@ -73,7 +73,7 @@ export default function TitleCard({ t, progress }: { t: Title & { progress?: { p
         )}
       </div>
       {/* hover overlay like Jellyseerr */}
-      <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-gray-900 via-gray-900/80 to-gray-900/30 p-3 opacity-0 transition duration-300 group-hover:opacity-100">
+      <div className="absolute inset-0 flex flex-col justify-end bg-gradient-to-t from-gray-900 via-gray-900/80 to-gray-900/30 p-3 opacity-0 transition duration-300 group-hover:opacity-100 group-focus:opacity-100">
         {t.year && <p className="text-xs font-medium text-gray-300">{t.year}</p>}
         <p className="line-clamp-3 text-base font-bold leading-tight text-white">{t.title}</p>
         {t.overview && <p className="mt-1 line-clamp-4 text-xs leading-snug text-gray-300">{t.overview}</p>}

@@ -1,0 +1,44 @@
+name: Fire TV App (APK)
+
+on:
+  push:
+    branches: [main]
+    paths: ['tv/**', '.github/workflows/android-tv.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: APK bauen
+        working-directory: tv
+        run: gradle assembleRelease --no-daemon --stacktrace
+      - name: APK umbenennen
+        run: cp tv/app/build/outputs/apk/release/app-release.apk flimmer-tv.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flimmer-tv
+          path: flimmer-tv.apk
+      - name: Release „tv-latest“ aktualisieren
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tv-latest
+          name: Flimmer TV (neueste Version)
+          body: |
+            APK für Fire TV / Android TV – Build ${{ github.run_number }} (${{ github.sha }}).
+            Installation: `adb install -r flimmer-tv.apk` oder per „Downloader“-App.
+          files: flimmer-tv.apk
+          prerelease: false
+          make_latest: false
