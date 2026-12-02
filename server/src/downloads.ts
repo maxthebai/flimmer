@@ -236,11 +236,21 @@ function vttToSrt(vtt: string) {
 }
 
 async function downloadHttp(d: DownloadRow, part: string, ctrl: AbortController) {
-  const res = await fetch(d.url, { signal: ctrl.signal, headers: { 'User-Agent': UA } });
+  // Resume an interrupted download (e.g. after a restart/update) if the server supports ranges
+  const have = fs.existsSync(part) ? fs.statSync(part).size : 0;
+  const headers: Record<string, string> = { 'User-Agent': UA };
+  if (have > 0) headers.Range = `bytes=${have}-`;
+  const res = await fetch(d.url, { signal: ctrl.signal, headers });
+  if (res.status === 416 && have > 0) {
+    // already complete
+    setProgress.run(have, have, now(), d.id);
+    return;
+  }
   if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} beim Download`);
-  const total = Number(res.headers.get('content-length') ?? 0);
-  const out = fs.createWriteStream(part);
-  let bytes = 0;
+  const resumed = res.status === 206 && have > 0;
+  const total = Number(res.headers.get('content-length') ?? 0) + (resumed ? have : 0);
+  const out = fs.createWriteStream(part, { flags: resumed ? 'a' : 'w' });
+  let bytes = resumed ? have : 0;
   let last = 0;
   const reader = res.body.getReader();
   try {
