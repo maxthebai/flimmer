@@ -112,6 +112,12 @@ export async function enqueueEntry(mvwId: string, opts: { seriesKey?: string; qu
   }
   meta.subtitle = entry.subtitle;
 
+  // same film already downloaded (or queued) from another channel/version? -> don't download twice
+  const sameTarget = db
+    .prepare("SELECT id FROM downloads WHERE target = ? AND status IN ('queued','downloading','done')")
+    .get(target) as { id: number } | undefined;
+  if (sameTarget) return sameTarget.id;
+
   const r = db
     .prepare(
       'INSERT INTO downloads (title_key, mvw_id, kind, label, url, quality, target, status, meta, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)',

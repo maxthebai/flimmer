@@ -239,12 +239,28 @@ export function dedupe(titles: Title[]): Title[] {
 
 /** Mark titles that were downloaded already. */
 export function markLibrary(titles: Title[]) {
-  const done = db.prepare("SELECT title_key, mvw_id FROM downloads WHERE status = 'done'").all() as {
+  const done = db.prepare("SELECT title_key, mvw_id, kind, meta FROM downloads WHERE status = 'done'").all() as {
     title_key: string;
     mvw_id: string;
+    kind: string;
+    meta: string;
   }[];
   const keys = new Set(done.map((d) => d.title_key));
-  return titles.map((t) => ({ ...t, inLibrary: t.inLibrary || keys.has(t.key) }));
+  // a film counts as downloaded no matter which channel/version it came from
+  const tmdbMovies = new Set<number>();
+  for (const d of done) {
+    if (d.kind !== 'movie') continue;
+    try {
+      const id = JSON.parse(d.meta || '{}').tmdbId;
+      if (id) tmdbMovies.add(Number(id));
+    } catch {
+      /* ignore */
+    }
+  }
+  return titles.map((t) => ({
+    ...t,
+    inLibrary: t.inLibrary || keys.has(t.key) || (t.kind === 'movie' && t.tmdbId !== undefined && tmdbMovies.has(t.tmdbId)),
+  }));
 }
 
 // ---------- rows ----------

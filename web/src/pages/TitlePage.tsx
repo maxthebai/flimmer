@@ -17,10 +17,11 @@ function useDownloads() {
   return useQuery({ queryKey: ['downloads'], queryFn: () => api.get<DownloadItem[]>('/api/downloads'), refetchInterval: 4000, staleTime: 2000 });
 }
 
-function DownloadButton({ mvwId, seriesKey, inLibrary, small, storage }: { mvwId: string; seriesKey?: string; inLibrary?: boolean; small?: boolean; storage?: string }) {
+function DownloadButton({ mvwId, seriesKey, inLibrary, small, storage, relatedIds }: { mvwId: string; seriesKey?: string; inLibrary?: boolean; small?: boolean; storage?: string; relatedIds?: string[] }) {
   const qc = useQueryClient();
   const dls = useDownloads();
-  const dl = dls.data?.find((d) => d.mvw_id === mvwId && d.status !== 'canceled');
+  const ids = new Set([mvwId, ...(relatedIds ?? [])]);
+  const dl = dls.data?.find((d) => ids.has(d.mvw_id) && d.status !== 'canceled');
   const m = useMutation({
     mutationFn: () => api.post('/api/downloads', { mvwId, seriesKey, storage }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['downloads'] }),
@@ -193,6 +194,7 @@ export default function TitlePage() {
   const q = useQuery({ queryKey: ['title', key], queryFn: () => api.get<Detail>(`/api/title/${key}`), staleTime: 60_000 });
   const [variant, setVariant] = useState<string | undefined>();
   const [movieStorage, setMovieStorage] = useState<string | undefined>();
+  const dls = useDownloads();
   const d = q.data;
   const isLibrary = d?.source === 'library';
   const isSeries = d?.kind === 'series' || d?.libraryType === 'Series';
@@ -201,7 +203,11 @@ export default function TitlePage() {
   const overview = d?.tmdb?.overview || d?.overview || d?.entry?.description;
   const genres = d?.tmdb?.genres ?? d?.genres ?? [];
   const runtime = d?.tmdb?.runtime ? d.tmdb.runtime * 60 : d?.entry?.duration ?? d?.duration;
-  const playId = variant ?? d?.entry?.id;
+  const versionIds = [...new Set([...(d?.variants ?? []).map((v) => v.id), ...(d?.entry ? [d.entry.id] : [])])];
+  const movieDl = dls.data?.find((x) => versionIds.includes(x.mvw_id) && x.status !== 'canceled' && x.status !== 'error');
+  const downloaded = !isSeries && !isLibrary && (movieDl?.status === 'done' || Boolean(d?.inLibrary));
+  // once downloaded, play the downloaded version (local copy, works after depublication)
+  const playId = variant ?? (movieDl?.status === 'done' ? movieDl.mvw_id : undefined) ?? d?.entry?.id;
 
   const facts = useMemo(() => {
     if (!d) return [];
@@ -280,7 +286,7 @@ export default function TitlePage() {
               {!isSeries && !isLibrary && playId && (
                 <button className="btn-primary px-5" onClick={() => nav(playUrl(`mvw:${playId}`, d.key))}>
                   <Play className="h-4 w-4 fill-current" />
-                  {d.progress && d.progress.position > 30 ? 'Weiterschauen' : 'Streamen'}
+                  {d.progress && d.progress.position > 30 ? 'Weiterschauen' : downloaded ? 'Anschauen' : 'Streamen'}
                 </button>
               )}
               {isLibrary && !isSeries && (
@@ -295,11 +301,26 @@ export default function TitlePage() {
                 </button>
               )}
               {/* DOWNLOAD */}
-              {!isSeries && !isLibrary && playId && <DownloadButton mvwId={playId} inLibrary={d.inLibrary && !variant} storage={movieStorage} />}
-              {!isSeries && !isLibrary && !d.inLibrary && <StorageSelect value={movieStorage} onChange={setMovieStorage} compact />}
+              {downloaded ? (
+                <span
+                  className="btn cursor-default bg-green-600/20 text-green-300 ring-1 ring-green-600/40"
+                  title="Dieser Film liegt schon in deiner Bibliothek – er wird nicht noch einmal heruntergeladen"
+                >
+                  <Check className="h-4 w-4" /> Heruntergeladen
+                </span>
+              ) : (
+                !isSeries &&
+                !isLibrary &&
+                playId && (
+                  <>
+                    <DownloadButton mvwId={playId} relatedIds={versionIds} storage={movieStorage} />
+                    {!movieDl && <StorageSelect value={movieStorage} onChange={setMovieStorage} compact />}
+                  </>
+                )
+              )}
               {/* variants */}
               {d.variants && d.variants.length > 1 && (
-                <select className="input w-auto py-2" value={playId} onChange={(e) => setVariant(e.target.value)} title="Fassung">
+                <select className="input w-auto py-2" value={playId} onChange={(e) => setVariant(e.target.value)} title={downloaded ? "Andere Fassung streamen" : "Quelle / Fassung"}>
                   {d.variants.map((v) => (
                     <option key={v.id} value={v.id}>
                       {v.label}
@@ -317,6 +338,15 @@ export default function TitlePage() {
         </div>
 
         {isSeries && <EpisodeList d={d} isLibrary={isLibrary} />}
+
+        {downloaded && (
+          <p className="mt-3 text-center text-sm text-green-300/90 lg:text-left">
+            Liegt in deiner Bibliothek – „Anschauen“ spielt deine gespeicherte Kopie ab, auch wenn der Film aus der Mediathek verschwindet.
+          </p>
+        )}
+        {movieDl && (movieDl.status === 'queued' || movieDl.status === 'downloading') && (
+          <p className="mt-3 text-center text-sm text-indigo-200/90 lg:text-left">Wird gerade heruntergeladen – andere Fassungen können währenddessen nur gestreamt werden.</p>
+        )}
 
         <div className="mt-10 grid gap-8 lg:grid-cols-3">
           <div className="lg:col-span-2">
