@@ -5,5 +5,9 @@
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:colorPrimary">@color/bg</item>
         <item name="android:colorPrimaryDark">@color/bg</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.Activity</item>
+    </style>
+    <style name="FlimmerTheme.Player">
+        <item name="android:windowBackground">@android:color/black</item>
     </style>
 </resources>

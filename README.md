@@ -177,15 +177,24 @@ Der Stack ist bewusst schlank gehalten, damit er auf dem Pi flott läuft: Node 2
 
 ## Fire-TV-App
 
-Unter `tv/` liegt eine Android-TV-App für Fire TV und Android TV. Bei jedem Push baut GitHub Actions daraus die APK. Du findest sie unter **Releases → „Flimmer TV (neueste Version)“** und als Artefakt im Workflow „Fire TV App“.
+Unter `tv/` liegt eine native Android-TV-App für Fire TV und Android TV. Sie ist mit Jetpack Compose for TV gebaut, der Player ist Media3/ExoPlayer. Bei jedem Push baut GitHub Actions daraus die APK. Du findest sie unter **Releases → „Flimmer TV (neueste Version)“** und als Artefakt im Workflow „Fire TV App“.
 
-- **Fernbedienung:** Auf dem TV läuft die Flimmer-Oberfläche im TV-Modus.
-  - Mit dem Steuerkreuz springst du zwischen Postern, Buttons und Menü, OK öffnet.
-  - **Player:** OK = Pause, ◀ ▶ = 10 Sekunden spulen (gedrückt halten = 60 Sekunden), ▼ = Untertitel an/aus, Zurück = Player schließen.
-  - Die Medientasten (Play/Pause, Vor- und Zurückspulen) funktionieren ebenfalls.
-  - Die **Menü-Taste** öffnet die Server-Adresse.
+- **Bedienung:** Wie bei Google TV oder Prime Video.
+  - Seitenmenü links mit Suche, Start, Filme, Serien, Live-TV, Bibliothek, Downloads und Einstellungen.
+  - Das Steuerkreuz springt immer genau ein Element weiter; die Reihe des fokussierten Elements rückt dabei an eine feste Position.
+  - Oben zeigt die Startseite Hintergrundbild und Infos des fokussierten Titels.
+  - Zurück springt zum Element, von dem du gekommen bist. Auf einer Hauptseite öffnet Zurück das Menü, ein zweites Zurück beendet die App.
+  - Bei Folgen öffnet langes Drücken auf OK ein Menü mit „Abspielen“ und „Herunterladen“.
+- **Player:**
+  - OK oder Play/Pause pausiert.
+  - ◀ ▶ spulen 10 Sekunden; gedrückt halten wird schneller, bis 60 Sekunden.
+  - ⏩ ⏪ spulen 30 Sekunden.
+  - ▼ schaltet Untertitel an oder aus.
+  - ▲ oder Menü öffnet die Optionen: Untertitel, Qualität, von vorn.
+  - Bei Serien startet die nächste Folge automatisch, mit Countdown.
+  - Der Fortschritt wird gespeichert („Weiterschauen“).
 - **Installation:**
   - Am Fire TV unter *Einstellungen → Mein Fire TV → Entwickleroptionen* „ADB-Debugging“ einschalten. Danach installierst du mit `adb connect <TV-IP>:5555 && adb install -r flimmer-tv.apk`.
   - Alternativ geht es mit der App *Downloader*.
 - **Erster Start:** Beim ersten Start gibst du die Adresse deines Flimmer-Servers ein, z. B. `192.168.10.222:8080`.
-- **Updates:** Neue Funktionen der Web-App sind sofort auf dem TV, ohne die APK neu zu installieren. Die APK ist mit einem festen Schlüssel signiert (`tv/flimmer-tv.jks`), deshalb lassen sich neue Versionen einfach drüberinstallieren.
+- **Updates:** Die APK ist mit einem festen Schlüssel signiert (`tv/flimmer-tv.jks`), deshalb lassen sich neue Versionen einfach drüberinstallieren.

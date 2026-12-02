@@ -6,3 +6,9 @@ media/
 scripts/update.env
 backups/
 *.tsbuildinfo
+tv/local.properties
+tv/.gradle/
+tv/app/build/
+tv/build/
+tv/.kotlin/
+server/node_modules
