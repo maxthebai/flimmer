@@ -22,8 +22,14 @@ function Section({ icon: Icon, title, desc, children }: { icon: any; title: stri
   );
 }
 
-function TestButton({ what }: { what: string }) {
-  const t = useMutation({ mutationFn: () => api.post<{ ok: boolean; error?: string; info?: any }>(`/api/settings/test/${what}`) });
+function TestButton({ what, beforeTest }: { what: string; beforeTest?: () => Promise<unknown> }) {
+  const t = useMutation({
+    mutationFn: async () => {
+      // save unsaved changes first, so the test uses what is in the form
+      if (beforeTest) await beforeTest();
+      return api.post<{ ok: boolean; error?: string; info?: any }>(`/api/settings/test/${what}`);
+    },
+  });
   return (
     <div className="flex flex-wrap items-center gap-3">
       <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => t.mutate()} disabled={t.isPending}>
@@ -103,8 +109,11 @@ export default function SettingsPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <TestButton what="jellyfin" />
-          <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={() => libs.mutate()} disabled={libs.isPending || !q.data.hasJellyfin}>
+          <TestButton what="jellyfin" beforeTest={() => save.mutateAsync()} />
+          <button type="button" className="btn-secondary px-3 py-1.5 text-xs" onClick={async () => {
+              await save.mutateAsync();
+              libs.mutate();
+            }} disabled={libs.isPending}>
             Bibliotheken „Filme“ & „Serien“ anlegen
           </button>
           {libs.data && <span className="text-xs text-green-400">{libs.data.created.length ? `Angelegt: ${libs.data.created.join(', ')}` : 'Bereits vorhanden'}</span>}
@@ -130,7 +139,7 @@ export default function SettingsPage() {
           <label className="label">API-Key (v3) oder Read-Access-Token (v4)</label>
           <input className="input" value={form.tmdbApiKey ?? ''} onChange={set('tmdbApiKey')} />
         </div>
-        <TestButton what="tmdb" />
+        <TestButton what="tmdb" beforeTest={() => save.mutateAsync()} />
       </Section>
 
       <Section icon={Disc3} title="Automatic Ripping Machine" desc="Zeigt laufende Rips live an und importiert fertige Discs automatisch.">
@@ -138,7 +147,7 @@ export default function SettingsPage() {
           <label className="label">ARM-Web-Oberfläche</label>
           <input className="input" value={form.armUrl ?? ''} onChange={set('armUrl')} placeholder="http://192.168.10.50:8080" />
         </div>
-        <TestButton what="arm" />
+        <TestButton what="arm" beforeTest={() => save.mutateAsync()} />
         <div>
           <label className="label">Webhook für ARM (in arm.yaml als JSON_URL eintragen)</label>
           <div className="flex gap-2">
@@ -205,7 +214,7 @@ export default function SettingsPage() {
           Ohne IDs filtert Flimmer über den Text „DVD“ bzw. „Blu-ray“ (steht bei jedem Medium unter „Erschienen“). Genauer wird es mit der Medienart-ID aus der erweiterten Suche
           des OPAC – die Zahl hinter der Option „DVD“ im Auswahlfeld „Medienart“.
         </p>
-        <TestButton what="opac" />
+        <TestButton what="opac" beforeTest={() => save.mutateAsync()} />
         <p className="text-xs text-gray-500">
           Der OPAC ist durch eine Bot-Prüfung geschützt. Flimmer umgeht sie nicht – Live-Verfügbarkeiten gibt es nur, wenn die Bücherei deinen Server freischaltet. Sonst öffnet
           der Bücherei-Button die Suche in deinem Browser.
@@ -251,8 +260,7 @@ export default function SettingsPage() {
             </label>
           ))}
         </div>
-        <p className="text-xs text-gray-500">Erst speichern, dann testen.</p>
-        <TestButton what="notify" />
+                <TestButton what="notify" beforeTest={() => save.mutateAsync()} />
       </Section>
 
       <Section icon={Radio} title="Live-TV & Abos" desc="Senderliste für Live-TV (HLS-Adressen der Sender) und wie oft Abos nach neuen Folgen suchen.">
