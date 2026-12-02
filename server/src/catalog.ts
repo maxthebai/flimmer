@@ -195,7 +195,37 @@ export async function enrich(t: Title): Promise<Title> {
 
 export async function enrichAll(titles: Title[]) {
   const enriched = await pMap(titles, enrich, 6);
-  return markLibrary(enriched);
+  return markLibrary(dedupe(enriched));
+}
+
+/**
+ * The same film is often available on several channels (ZDF, 3sat, ARD …).
+ * Show it once: same TMDB id, or (without TMDB) same title and similar runtime.
+ * The first occurrence wins – lists are sorted newest first.
+ */
+export function dedupe(titles: Title[]): Title[] {
+  const out: Title[] = [];
+  const byTmdb = new Map<string, Title>();
+  const byTitle = new Map<string, Title[]>();
+  for (const t of titles) {
+    if (t.tmdbId && t.tmdbType) {
+      const k = `${t.tmdbType}:${t.tmdbId}`;
+      if (byTmdb.has(k)) continue;
+      byTmdb.set(k, t);
+    }
+    const nk = `${t.kind}:${norm(t.title)}`;
+    const same = byTitle.get(nk) ?? [];
+    const dup = same.some(
+      (o) =>
+        (!o.tmdbId || !t.tmdbId || o.tmdbId === t.tmdbId) &&
+        (t.kind === 'series' || !o.duration || !t.duration || Math.abs(o.duration - t.duration) < 12 * 60),
+    );
+    if (dup) continue;
+    same.push(t);
+    byTitle.set(nk, same);
+    out.push(t);
+  }
+  return out;
 }
 
 /** Mark titles that were downloaded already. */
@@ -299,7 +329,7 @@ async function buildRow(spec: RowSpec, offsetFactor = 0): Promise<Title[]> {
 export async function getRow(id: string, page = 0): Promise<{ id: string; title: string; items: Title[] }> {
   const spec = ROWS.find((r) => r.id === id);
   if (!spec) throw new Error('Unbekannte Reihe');
-  const ck = `row:${id}:${page}:${tmdbEnabled() ? 't' : ''}`;
+  const ck = `row2:${id}:${page}:${tmdbEnabled() ? 't' : ''}`;
   const hit = cacheGet<Title[]>(ck);
   if (hit) return { id, title: spec.title, items: markLibrary(hit) };
   const base = await buildRow(spec, page);
@@ -387,13 +417,16 @@ export async function movieDetail(mvwId: string) {
   try {
     const { entries } = await mvwSearch({ queries: [q(['title'], entry.title)], size: 30 });
     variants = entries
-      .filter((e) => e.channel === entry.channel && norm(e.title) === norm(entry.title))
-      .map((e) => ({ id: e.id, variant: e.variant, label: VARIANT_LABEL[e.variant] }));
+      .filter((e) => norm(e.title) === norm(entry.title) && Math.abs(e.duration - entry.duration) < 12 * 60 && e.season === undefined)
+      // own channel first, then others; one entry per channel + version
+      .sort((a, b) => Number(b.channel === entry.channel) - Number(a.channel === entry.channel) || Number(b.variant === 'normal') - Number(a.variant === 'normal') || b.timestamp - a.timestamp)
+      .filter((e, i, arr) => arr.findIndex((x) => x.channel === e.channel && x.variant === e.variant) === i)
+      .map((e) => ({ id: e.id, variant: e.variant, label: `${e.channel} · ${VARIANT_LABEL[e.variant]}` }));
   } catch {
     /* ignore */
   }
   if (!variants.some((v) => v.id === entry.id))
-    variants.unshift({ id: entry.id, variant: entry.variant, label: VARIANT_LABEL[entry.variant] });
+    variants.unshift({ id: entry.id, variant: entry.variant, label: `${entry.channel} · ${VARIANT_LABEL[entry.variant]}` });
   let tmdb: TmdbDetails | undefined;
   if (base.tmdbId && base.tmdbType) tmdb = await tmdbDetails(base.tmdbType, base.tmdbId).catch(() => undefined);
   const dl = db
@@ -475,6 +508,6 @@ export function continueWatching() {
 }
 
 export function settingsChangedInvalidate() {
-  db.prepare("DELETE FROM cache WHERE key LIKE 'row:%' OR key LIKE 'enrich:%'").run();
+  db.prepare("DELETE FROM cache WHERE key LIKE 'row%' OR key LIKE 'enrich:%'").run();
   void getSettings();
 }
